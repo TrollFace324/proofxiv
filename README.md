@@ -9,10 +9,12 @@ This fork of [alexbers/proofxiv](https://github.com/alexbers/proofxiv) includes 
 On a fresh x86-64 Debian 13 server with Docker Compose, cgroup v2 and free TCP ports 80 and 443, run the following command over interactive SSH.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/TrollFace324/proofxiv/full-v1.0.0/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/TrollFace324/proofxiv/main/install.sh | bash
 ```
 
-The installer checks the release archive's SHA-256, extracts it into `~/proofxiv-full` and asks for the site and file domains, owner login, owner public key and lab name. Generate the owner key on a trusted client with `proofxiv owner new-key`. Keep the private key off the server.
+Choose **1** to install in the current directory or **2** to create a subdirectory here. For option 2, enter a name or press Enter for `proofxiv-full`. The installer verifies the release archive's SHA-256 and preserves existing files.
+
+Have the site and file domains, owner login, owner public key and lab name ready. Generate the owner key on a trusted client with `proofxiv owner new-key`. Keep the private key off the server.
 
 See the [Russian installation and upgrade guide](deploy/full/README.md) and [release downloads](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.0.0). The following sections describe the original project's deployment workflow.
 
