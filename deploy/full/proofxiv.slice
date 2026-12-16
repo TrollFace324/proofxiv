@@ -1,0 +1,14 @@
+[Unit]
+Description=Shared CPU and memory budget for ProofXiv
+Before=docker.service
+
+[Slice]
+CPUAccounting=yes
+CPUQuota=100%
+MemoryAccounting=yes
+MemoryHigh=864M
+MemoryMax=944M
+MemorySwapMax=0
+
+[Install]
+WantedBy=slices.target

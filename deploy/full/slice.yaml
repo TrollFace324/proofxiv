@@ -1,0 +1,6 @@
+services:
+  postgres: {cgroup_parent: proofxiv.slice}
+  api: {cgroup_parent: proofxiv.slice}
+  jobs: {cgroup_parent: proofxiv.slice}
+  web: {cgroup_parent: proofxiv.slice}
+  caddy: {cgroup_parent: proofxiv.slice}

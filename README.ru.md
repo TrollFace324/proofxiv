@@ -2,6 +2,20 @@
 
 [English version](README.md) · работающий экземпляр: [proofxiv.org](https://proofxiv.org)
 
+## Быстрая установка из этого форка
+
+Форк [alexbers/proofxiv](https://github.com/alexbers/proofxiv) содержит оптимизированную серверную часть и готовый интерфейс Next.js. Пять контейнеров имеют суммарный лимит 928 МиБ и одно ядро. Память Linux и Docker учитывается отдельно.
+
+Для первой установки на Debian 13 x86-64 с Docker Compose, cgroup v2 и свободными портами TCP 80 и 443 выполни в интерактивной SSH-сессии
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TrollFace324/proofxiv/full-v1.0.0/install.sh | bash
+```
+
+Установщик проверит SHA-256 архива и создаст папку `~/proofxiv-full`. Понадобятся домены сайта и файлов, логин и публичный ключ владельца. Создай ключ на доверенном компьютере командой `proofxiv owner new-key`. Закрытый ключ остаётся у владельца.
+
+[Инструкция и переход с прежней сборки](deploy/full/README.md) · [Скачать релиз](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.0.0). Ниже сохранена инструкция для исходного проекта.
+
 ## Свой экземпляр с помощью ИИ-агента
 
 Вставьте этот промпт в агента для программирования (Claude Code, Codex CLI и т. п.) на своём

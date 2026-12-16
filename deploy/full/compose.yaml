@@ -1,0 +1,169 @@
+# ProofXiv 3f22268. The installer uses only the capped build containers.
+name: proofxivfull
+x-base: &base
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: "5m", max-file: "3"}
+  pids_limit: 96
+  security_opt: [no-new-privileges:true]
+x-server: &server
+  <<: *base
+  image: "${PX_PYTHON:?images.env}"
+  user: "65532:65532"
+  working_dir: /opt/px/app
+  env_file: .env
+  environment:
+    PROOFXIV_DATABASE_URL: "postgresql+asyncpg://proofxiv:${POSTGRES_PASSWORD:?}@postgres:5432/proofxiv?prepared_statement_cache_size=24"
+    PROOFXIV_DATA_DIR: /data
+    PROOFXIV_DEV_MODE: "false"
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTHONUNBUFFERED: "1"
+    MALLOC_ARENA_MAX: "1"
+    MALLOC_TRIM_THRESHOLD_: "131072"
+    HOME: /data
+    PATH: /opt/px/bin:/usr/local/bin:/usr/bin:/bin
+  volumes:
+    - python:/opt/px:ro
+    - files:/data
+
+services:
+  postgres:
+    <<: *base
+    image: "${PX_DB:?images.env}"
+    stop_grace_period: 90s
+    mem_limit: 92m
+    memswap_limit: 92m
+    cpus: 0.16
+    environment:
+      POSTGRES_USER: proofxiv
+      POSTGRES_DB: proofxiv
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?}"
+    command:
+      - postgres
+      - -c
+      - shared_buffers=16MB
+      - -c
+      - max_connections=16
+      - -c
+      - temp_buffers=1MB
+      - -c
+      - wal_buffers=1MB
+      - -c
+      - hash_mem_multiplier=1
+      - -c
+      - work_mem=1MB
+      - -c
+      - maintenance_work_mem=8MB
+      - -c
+      - autovacuum_max_workers=1
+      - -c
+      - max_parallel_workers_per_gather=0
+      - -c
+      - jit=off
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "proofxiv", "-d", "proofxiv"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+      start_period: 30s
+
+  api:
+    <<: *server
+    mem_limit: 376m
+    memswap_limit: 376m
+    cpus: 0.33
+    depends_on:
+      postgres: {condition: service_healthy}
+    command:
+      - sh
+      - -ec
+      - |
+        test -f /opt/px/.ready
+        alembic upgrade head
+        proofxiv-server init-instance
+        exec proofxiv-server serve --host 0.0.0.0 --port 8000 --workers 1
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8000
+          printf 'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+          IFS= read -rt 5 line <&3
+          [[ $$line == *' 200 '* ]]
+      interval: 15s
+      timeout: 8s
+      retries: 10
+      start_period: 60s
+
+  jobs:
+    <<: *server
+    init: true
+    mem_limit: 264m
+    memswap_limit: 264m
+    cpus: 0.12
+    command: ["proofxiv-server", "jobs", "--interval", "60"]
+    depends_on:
+      api: {condition: service_healthy}
+
+  web:
+    <<: *base
+    image: "${PX_NODE:?images.env}"
+    mem_limit: 148m
+    memswap_limit: 148m
+    cpus: 0.33
+    user: node
+    volumes: [web:/app:ro]
+    working_dir: /app
+    command: ["node", "server.js"]
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=96 --max-semi-space-size=4"
+      UV_THREADPOOL_SIZE: "2"
+      API_INTERNAL_URL: http://api:8000
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "10", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 12s
+      retries: 5
+      start_period: 40s
+
+  caddy:
+    <<: *base
+    image: "${PX_CADDY:?images.env}"
+    mem_limit: 48m
+    memswap_limit: 48m
+    cpus: 0.06
+    ports: ["80:80", "443:443"]
+    environment:
+      PROOFXIV_DOMAIN: "${PROOFXIV_DOMAIN:?}"
+      PROOFXIV_FILES_DOMAIN: "${PROOFXIV_FILES_DOMAIN:?}"
+      PROOFXIV_OLD_DOMAINS: "${PROOFXIV_OLD_DOMAINS:-}"
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 32MiB
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+    depends_on:
+      web: {condition: service_healthy}
+
+volumes:
+  pgdata:
+  tls:
+  python:
+    external: true
+    name: "${PX_STACK:-${COMPOSE_PROJECT_NAME}}_python"
+  web:
+    external: true
+    name: "${PX_STACK:-${COMPOSE_PROJECT_NAME}}_web"
+  files:
+    external: true
+    name: "${COMPOSE_PROJECT_NAME}_files"
