@@ -64,5 +64,6 @@ def read_bytes(sha256: str) -> bytes:
 
 
 def read_text(sha256: str, limit: int = 2_000_000) -> str:
-    data = path_for(sha256).read_bytes()[:limit]
+    with path_for(sha256).open("rb") as stream:
+        data = stream.read(limit) if limit >= 0 else stream.read()[:limit]
     return data.decode("utf-8", errors="replace")

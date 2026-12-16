@@ -18,6 +18,7 @@ applies the entries by trust:
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
 import json
 import re
@@ -575,13 +576,13 @@ async def _read_capped(client: httpx.AsyncClient, url: str, cap: int) -> tuple[i
         declared = resp.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             raise ResponseTooLarge(f"GET {url}: response too large")
-        chunks, size = [], 0
+        chunks, size = io.BytesIO(), 0
         async for chunk in resp.aiter_bytes():
             size += len(chunk)
             if size > cap:
                 raise ResponseTooLarge(f"GET {url}: response too large")
-            chunks.append(chunk)
-        return 200, b"".join(chunks)
+            chunks.write(chunk)
+        return 200, chunks.getvalue()
 
 
 async def _get(client: httpx.AsyncClient, url: str) -> Any:

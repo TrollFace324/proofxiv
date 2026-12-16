@@ -96,7 +96,8 @@ async def recompute_importance(session: AsyncSession) -> int:
     leases = await _counts(session, select(Lease.problem_id, func.count()).group_by(Lease.problem_id))
     with_quantities = set((await session.execute(select(Quantity.problem_id).distinct())).scalars())
     updated = 0
-    for problem in (await session.execute(select(Problem))).scalars():
+    rows = await session.stream_scalars(select(Problem).execution_options(yield_per=32))
+    async for problem in rows:
         score = (
             external_signals(problem)[0]
             + 1.0 * math.log1p(attempts.get(problem.id, 0))
@@ -111,6 +112,8 @@ async def recompute_importance(session: AsyncSession) -> int:
         if problem.importance != score:
             problem.importance = score
             updated += 1
+            if updated % 32 == 0:
+                await session.flush()
     return updated
 
 

@@ -38,6 +38,7 @@ from proofxiv_protocol.enums import (
 from proofxiv_protocol.leanscan import strip_comments
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..config import get_settings
 from ..db.models import DecisiveTask, ExternalEvent, Problem, ProblemLead, WatchState
@@ -212,7 +213,9 @@ async def record_lead(
 
 
 async def _catalog(session: AsyncSession) -> list[Problem]:
-    rows = await session.execute(select(Problem).where(Problem.origin == "formal-conjectures", Problem.hidden.is_(False)))
+    stmt = select(Problem).where(Problem.origin == "formal-conjectures", Problem.hidden.is_(False))
+    stmt = stmt.options(load_only(Problem.id, Problem.sources, Problem.variant, Problem.upstream, Problem.status))
+    rows = await session.execute(stmt)
     return list(rows.scalars())
 
 

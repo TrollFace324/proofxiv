@@ -6,6 +6,7 @@ import io
 import tarfile
 import zipfile
 from pathlib import PurePosixPath
+from typing import BinaryIO
 
 from ..config import get_settings
 from .errors import Invalid, TooLarge
@@ -99,7 +100,16 @@ def _strip_common_root(files: dict[str, bytes]) -> dict[str, bytes]:
     return files
 
 
-def extract_bundle(data: bytes, filename: str) -> dict[str, bytes]:
+def _read_member(stream: BinaryIO) -> bytes:
+    # A single large read may allocate compressed and uncompressed copies.
+    with io.BytesIO() as buf:
+        while chunk := stream.read(256 * 1024):
+            buf.write(chunk)
+        return buf.getvalue()
+
+
+def extract_bundle(data: bytes | BinaryIO, filename: str) -> dict[str, bytes]:
+    source = io.BytesIO(data) if isinstance(data, bytes) else data
     limit = get_settings().max_submission_mb * 1024 * 1024
     files: dict[str, bytes] = {}
     total = 0
@@ -120,23 +130,25 @@ def extract_bundle(data: bytes, filename: str) -> dict[str, bytes]:
     lower = filename.lower()
     try:
         if lower.endswith(".zip"):
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            with zipfile.ZipFile(source) as zf:
                 for info in zf.infolist():
                     if info.is_dir():
                         continue
                     if info.file_size > limit:
                         raise TooLarge(f"{info.filename} is too large")
-                    add(info.filename, zf.read(info))
+                    with zf.open(info) as member_file:
+                        add(info.filename, _read_member(member_file))
         elif lower.endswith((".tar", ".tar.gz", ".tgz")):
-            with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-                for member in tf.getmembers():
+            with tarfile.open(fileobj=source, mode="r:*") as tf:
+                for member in tf:
                     if not member.isfile():
                         continue  # skip dirs, symlinks, devices
                     if member.size > limit:
                         raise TooLarge(f"{member.name} is too large")
                     extracted = tf.extractfile(member)
                     if extracted is not None:
-                        add(member.name, extracted.read())
+                        with extracted:
+                            add(member.name, _read_member(extracted))
         else:
             raise Invalid("bundle must be .zip, .tar, .tar.gz or .tgz")
     except (zipfile.BadZipFile, tarfile.TarError) as exc:

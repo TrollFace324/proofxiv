@@ -20,7 +20,10 @@ _sessionmaker: async_sessionmaker[AsyncSession] | None = None
 
 def init_engine(url: str | None = None) -> AsyncEngine:
     global _engine, _sessionmaker
-    _engine = create_async_engine(url or get_settings().database_url, pool_pre_ping=True)
+    _engine = create_async_engine(
+        url or get_settings().database_url, pool_pre_ping=True,
+        pool_size=2, max_overflow=2, pool_use_lifo=True, query_cache_size=96,
+    )
     _sessionmaker = async_sessionmaker(_engine, expire_on_commit=False)
     return _engine
 

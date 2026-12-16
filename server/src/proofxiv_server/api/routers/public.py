@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Query, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from proofxiv_protocol.signing import key_fingerprint
 from sqlalchemy import func, select
 
@@ -92,7 +92,14 @@ async def artifact(sha256: str, request: Request, session: Session, inline: bool
     if request.method == "HEAD":
         headers["Content-Length"] = str(meta.size)
         return Response(None, media_type=media, headers=headers)
-    return Response(storage.read_bytes(sha256), media_type=media, headers=headers)
+    headers["Content-Length"] = str(meta.size)
+
+    def blocks():
+        with storage.path_for(sha256).open("rb") as stream:
+            while chunk := stream.read(128 * 1024):
+                yield chunk
+
+    return StreamingResponse(blocks(), media_type=media, headers=headers)
 
 
 @router.head("/artifacts/{sha256}", include_in_schema=False)

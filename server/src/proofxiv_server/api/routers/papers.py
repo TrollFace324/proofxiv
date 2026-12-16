@@ -5,16 +5,17 @@ from __future__ import annotations
 import json
 import uuid
 
-from fastapi import APIRouter, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, Query, Response, UploadFile
 from proofxiv_protocol.enums import SignalKind
 from proofxiv_protocol.papers import PaperManifest
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from ...core import exchange, papers, signals, views
 from ...core.bundles import extract_bundle
 from ...core.errors import Invalid
 from ...core.papers import SubmissionResult
-from ..deps import MaybeUser, Session, User
+from ..deps import MaybeUser, Session, User, upload_slot
 from ..schemas import (
     OkOut,
     PaperDetail,
@@ -75,7 +76,7 @@ def submission_out(result: SubmissionResult) -> SubmissionOut:
 
 
 async def _read_submission(manifest: str | None, bundle: UploadFile) -> tuple[PaperManifest, dict[str, bytes]]:
-    files = extract_bundle(await bundle.read(), bundle.filename or "bundle.zip")
+    files = await run_in_threadpool(extract_bundle, bundle.file, bundle.filename or "bundle.zip")
     raw = manifest if manifest else files.get("paper.json", b"").decode("utf-8")
     if not raw:
         raise Invalid("paper.json is missing (send it in the bundle or as the 'manifest' field)")
@@ -86,7 +87,7 @@ async def _read_submission(manifest: str | None, bundle: UploadFile) -> tuple[Pa
     return parsed, files
 
 
-@router.post("/papers", response_model=SubmissionOut)
+@router.post("/papers", dependencies=[Depends(upload_slot)], response_model=SubmissionOut)
 async def submit(
     user: User,
     session: Session,
@@ -100,7 +101,7 @@ async def submit(
     return submission_out(result)
 
 
-@router.post("/papers/{paper_id}/versions", response_model=SubmissionOut)
+@router.post("/papers/{paper_id}/versions", dependencies=[Depends(upload_slot)], response_model=SubmissionOut)
 async def new_version(
     paper_id: uuid.UUID,
     user: User,

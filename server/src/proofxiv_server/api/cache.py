@@ -35,6 +35,7 @@ class MicroCache(BaseHTTPMiddleware):
         super().__init__(app)
         self.ttl = ttl
         self.max_entries = max_entries
+        self.body_bytes = 0
         self.entries: OrderedDict[str, tuple[float, int, bytes, dict[str, str]]] = OrderedDict()
 
     def _cacheable(self, request: Request) -> bool:
@@ -51,6 +52,7 @@ class MicroCache(BaseHTTPMiddleware):
             if response.status_code < 400:
                 # a write can change any public page; on a small site the cache refills at once
                 self.entries.clear()
+                self.body_bytes = 0
             return response
         if not self._cacheable(request):
             return await call_next(request)
@@ -66,7 +68,14 @@ class MicroCache(BaseHTTPMiddleware):
             return response
         body = b"".join([chunk async for chunk in response.body_iterator])  # type: ignore[attr-defined]
         headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
-        self.entries[key] = (now + self.ttl, response.status_code, body, headers)
-        if len(self.entries) > self.max_entries:
-            self.entries.popitem(last=False)
+        previous = self.entries.pop(key, None)
+        if previous is not None:
+            self.body_bytes -= len(previous[2])
+        budget = 12 * 1024 * 1024
+        if len(body) <= budget:
+            self.entries[key] = (now + self.ttl, response.status_code, body, headers)
+            self.body_bytes += len(body)
+            while len(self.entries) > self.max_entries or self.body_bytes > budget:
+                _, removed = self.entries.popitem(last=False)
+                self.body_bytes -= len(removed[2])
         return Response(body, status_code=response.status_code, headers={**headers, "X-Cache": "miss"})

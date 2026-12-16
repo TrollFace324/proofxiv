@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, Query, Response, UploadFile
 from proofxiv_protocol.enums import DecisiveTaskKind
 from proofxiv_protocol.runs import RunJobSpec
 from proofxiv_protocol.signing import SignedBundle
@@ -20,7 +20,7 @@ from ...core.errors import NotFound, TooLarge
 from ...core.levels import job_claims
 from ...core.security import SCOPE_TRUSTED
 from ...db.models import Claim, OfficialPrompt
-from ..deps import Session, User
+from ..deps import Session, User, upload_slot
 from ..schemas import OkOut
 
 router = APIRouter(tags=["trusted"])
@@ -198,7 +198,7 @@ class ArtifactOut(BaseModel):
     size: int
 
 
-@router.post("/artifacts", response_model=ArtifactOut)
+@router.post("/artifacts", dependencies=[Depends(upload_slot)], response_model=ArtifactOut)
 async def upload_artifact(
     file: UploadFile,
     user: User,
@@ -210,7 +210,7 @@ async def upload_artifact(
     """Upload a single file (e.g. a transcript or a run log); returns its sha256."""
     if embargo:
         user.require_scope(SCOPE_TRUSTED)
-    data = await file.read()
+    data = await file.read(get_settings().max_file_mb * 1024 * 1024 + 1)
     if len(data) > get_settings().max_file_mb * 1024 * 1024:
         raise TooLarge("file is too large")
     refuse_executable(file.filename or "upload.bin", data)

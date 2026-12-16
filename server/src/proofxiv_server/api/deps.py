@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -14,6 +15,14 @@ from ..db.models import Operator
 from ..db.session import sessionmaker
 
 SESSION_COOKIE = "pxv_session"
+
+
+_upload_slot = asyncio.Lock()
+
+
+async def upload_slot() -> AsyncIterator[None]:
+    async with _upload_slot:
+        yield
 
 
 async def db() -> AsyncIterator[AsyncSession]:

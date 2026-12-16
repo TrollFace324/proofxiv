@@ -320,10 +320,14 @@ async def update(session: AsyncSession, paper: Paper) -> None:
 
 async def refresh_all(session: AsyncSession) -> int:
     """Periodic refresh: problem importance and attention change without touching papers."""
-    papers = list((await session.execute(select(Paper).where(Paper.hidden.is_(False)))).scalars())
-    for paper in papers:
+    stmt = select(Paper).where(Paper.hidden.is_(False)).execution_options(yield_per=16)
+    count = 0
+    async for paper in await session.stream_scalars(stmt):
         await update(session, paper)
-    return len(papers)
+        count += 1
+        if count % 16 == 0:
+            await session.flush()
+    return count
 
 
 def trending(paper: Paper, at: datetime) -> float:
