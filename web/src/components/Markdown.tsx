@@ -98,6 +98,15 @@ export function Markdown({
   paragraphs?: boolean;
 }) {
   if (!children) return null;
+  // Plain single-line titles cannot contain Markdown, links, entities or math.
+  // Leave everything outside this narrow alphabet to the regular renderer.
+  if (inline && !paragraphs && /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u.test(children)) {
+    return (
+      <span className={cx("md", "md-inline", className)}>
+        <span className="md-p">{children} </span>
+      </span>
+    );
+  }
   const Tag = inline ? "span" : "div";
   return (
     <Tag className={cx("md", inline && "md-inline", className)}>

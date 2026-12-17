@@ -18,8 +18,9 @@ from proofxiv_protocol.enums import (
 )
 from proofxiv_protocol.leanscan import statement_problems
 from proofxiv_protocol.problems import ApproachSpec, ProblemProposal, QuantitySpec
-from sqlalchemy import Select, Update, func, or_, select, update
+from sqlalchemy import Select, Update, func, literal_column, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..config import get_settings
 from ..db.models import (
@@ -192,16 +193,19 @@ def _problems_query(
     if domain:
         stmt = stmt.where(Problem.domain == domain)
     if q:
+        # Match the expression in db/ddl.py even with generic prepared plans.
+        # Only constants are SQL literals. User input remains a bound parameter.
+        simple = literal_column("'simple'::regconfig")
+        space = literal_column("' '")
         tsv = func.to_tsvector(
-            "simple", Problem.title + " " + func.coalesce(Problem.variant, "") + " " + Problem.statement_md
+            simple, Problem.title + space + func.coalesce(Problem.variant, literal_column("''")) + space + Problem.statement_md
         )
-        stmt = stmt.where(
-            or_(
-                tsv.op("@@")(func.websearch_to_tsquery("simple", q)),
-                Problem.title.op("%")(q),  # trigram operator: uses the GIN indexes
-                Problem.variant.op("%")(q),
-            )
+        # Combining these predicates in one bitmap OR forces a full-text recheck
+        # on every trigram candidate. IN is a semijoin, so overlaps count once.
+        ids = select(Problem.id).where(tsv.op("@@")(func.websearch_to_tsquery(simple, q))).union_all(
+            select(Problem.id).where(or_(Problem.title.op("%")(q), Problem.variant.op("%")(q)))
         )
+        stmt = stmt.where(Problem.id.in_(ids))
     return stmt
 
 
@@ -213,7 +217,10 @@ async def search_problems(
     limit: int = 50,
     offset: int = 0,
 ) -> list[Problem]:
-    stmt = _problems_query(q, status, domain)
+    stmt = _problems_query(q, status, domain).options(load_only(
+        Problem.slug, Problem.title, Problem.variant, Problem.domain, Problem.status,
+        Problem.importance, Problem.created_at,
+    ))
     if q:
         stmt = stmt.order_by(
             func.greatest(func.similarity(Problem.title, q), func.similarity(func.coalesce(Problem.variant, ""), q)).desc()

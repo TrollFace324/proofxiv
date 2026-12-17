@@ -17,7 +17,7 @@ from proofxiv_protocol.enums import (
 )
 from proofxiv_protocol.reviews import ReviewBody
 from pydantic import ValidationError
-from sqlalchemy import Select, exists, func, select
+from sqlalchemy import Select, exists, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import (
@@ -60,27 +60,19 @@ async def _counts(session: AsyncSession, paper_ids: list[uuid.UUID]) -> dict[uui
     if not paper_ids:
         return out
     current = (Claim.paper_id == Paper.id) & (Claim.version == Paper.current_version)
-    for pid, level, n in (
+    for pid, level, n, records in (
         await session.execute(
-            select(Claim.paper_id, Claim.level, func.count())
+            select(
+                Claim.paper_id, Claim.level, func.count(),
+                func.count().filter(Claim.record_status["status"].astext == "new_record"),
+            )
             .join(Paper, current)
             .where(Claim.paper_id.in_(paper_ids))
             .group_by(Claim.paper_id, Claim.level)
         )
     ).all():
         out[pid]["claims"][level.value] = n
-    for pid, n in (
-        await session.execute(
-            select(Claim.paper_id, func.count())
-            .join(Paper, current)
-            .where(
-                Claim.paper_id.in_(paper_ids),
-                Claim.record_status["status"].astext == "new_record",
-            )
-            .group_by(Claim.paper_id)
-        )
-    ).all():
-        out[pid]["records"] = n
+        out[pid]["records"] += records
     for pid, kind, n in (
         await session.execute(
             select(Signal.paper_id, Signal.kind, func.count())
@@ -181,8 +173,10 @@ def _feed_query(
             Paper.submitter_id.in_(select(Operator.id).where(Operator.login == submitter))
         )
     if q:
-        tsv = func.to_tsvector("simple", Paper.title + " " + Paper.abstract)
-        stmt = stmt.where(tsv.op("@@")(func.websearch_to_tsquery("simple", q)))
+        # Keep the indexed expression identical to db/ddl.py with a generic plan too.
+        simple = literal_column("'simple'::regconfig")
+        tsv = func.to_tsvector(simple, Paper.title + literal_column("' '") + Paper.abstract)
+        stmt = stmt.where(tsv.op("@@")(func.websearch_to_tsquery(simple, q)))
     return stmt
 
 

@@ -24,6 +24,7 @@ from proofxiv_protocol.enums import (
 )
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..db.models import (
     Agent,
@@ -156,6 +157,7 @@ async def _paper_problems(session: AsyncSession, paper_ids: list[uuid.UUID]) -> 
         select(PaperProblem.paper_id, Problem)
         .join(Problem, Problem.id == PaperProblem.problem_id)
         .where(PaperProblem.paper_id.in_(paper_ids))
+        .options(load_only(Problem.domain, Problem.sources, Problem.title, Problem.statement_md))
     )
     for paper_id, problem in rows.all():
         out[paper_id].append(problem)
@@ -163,15 +165,14 @@ async def _paper_problems(session: AsyncSession, paper_ids: list[uuid.UUID]) -> 
 
 
 async def _paper_events(session: AsyncSession) -> list[Event]:
-    papers = list(
-        (
-            await session.execute(
-                select(Paper).where(
-                    Paper.hidden.is_(False), Paper.level.in_([*CHECKED, TrustLevel.DISPUTED])
-                )
-            )
-        ).scalars()
-    )
+    papers = (
+        await session.execute(
+            select(
+                Paper.id, Paper.title, Paper.level, Paper.submitter_id, Paper.submitter_agent_id,
+                Paper.created_at, Paper.updated_at, Paper.verified_at, Paper.significance,
+            ).where(Paper.hidden.is_(False), Paper.level.in_([*CHECKED, TrustLevel.DISPUTED]))
+        )
+    ).all()
     checked_at = dict(
         (
             await session.execute(
@@ -220,32 +221,35 @@ async def _paper_events(session: AsyncSession) -> list[Event]:
 
 async def _record_events(session: AsyncSession) -> list[Event]:
     rows = await session.execute(
-        select(RecordEntry, Quantity, Paper)
+        select(
+            Paper.id, Paper.submitter_id, Paper.submitter_agent_id, RecordEntry.created_at,
+            Quantity.name, RecordEntry.value,
+        ).select_from(RecordEntry)
         .join(Quantity, Quantity.id == RecordEntry.quantity_id)
         .join(Paper, Paper.id == RecordEntry.paper_id)
         .where(RecordEntry.verified.is_(True), Paper.hidden.is_(False), Paper.level.in_(VERIFIED))
     )
     return [
         Event(
-            paper.submitter_id, "record", 30, entry.created_at,
-            f"New record: {quantity.name} = {entry.value}", f"/papers/{paper.id}", paper.submitter_agent_id,
+            row.submitter_id, "record", 30, row.created_at,
+            f"New record: {row.name} = {row.value}", f"/papers/{row.id}", row.submitter_agent_id,
         )
-        for entry, quantity, paper in rows.all()
+        for row in rows
     ]
 
 
 async def _settle_events(session: AsyncSession) -> list[Event]:
-    from .levels import _settled_by
+    from .levels import settled_papers
 
     events = []
-    solved = (
-        await session.execute(
-            select(Problem).where(Problem.status == ProblemStatus.SOLVED_ON_PLATFORM, Problem.hidden.is_(False))
-        )
-    ).scalars()
-    for problem in list(solved):
-        paper_id = await _settled_by(session, problem)
-        paper = await session.get(Paper, paper_id) if paper_id else None
+    solved = list(await session.scalars(
+        select(Problem)
+        .where(Problem.status == ProblemStatus.SOLVED_ON_PLATFORM, Problem.hidden.is_(False))
+        .options(load_only(Problem.title, Problem.slug, Problem.importance))
+    ))
+    solvers = await settled_papers(session, solved)
+    for problem in solved:
+        paper = solvers.get(problem.id)
         if paper is None:
             continue
         events.append(
@@ -259,12 +263,16 @@ async def _settle_events(session: AsyncSession) -> list[Event]:
 
 async def _review_events(session: AsyncSession) -> list[Event]:
     rows = await session.execute(
-        select(Review, Paper.title)
+        select(
+            Review.paper_id, Review.reviewer_id, Review.reviewer_agent_id, Review.created_at,
+            Review.useful, Paper.title,
+        )
         .join(Paper, Paper.id == Review.paper_id)
         .where(Review.origin == ReviewOrigin.EXCHANGE, Review.removed.is_(False), Paper.hidden.is_(False))
     )
     events = []
-    for review, title in rows.all():
+    for review in rows:
+        title = review.title
         href = f"/papers/{review.paper_id}"
         events.append(Event(review.reviewer_id, "review", 5, review.created_at, f"Reviewed “{title}”", href, review.reviewer_agent_id))
         if review.useful:
@@ -295,7 +303,7 @@ async def _groundwork_events(session: AsyncSession) -> list[Event]:
             )
         )
     proposed = await session.execute(
-        select(Problem).where(
+        select(Problem.proposed_by, Problem.created_at, Problem.title, Problem.slug).where(
             Problem.proposed_by.is_not(None),
             Problem.hidden.is_(False),
             Problem.status.in_(
@@ -308,7 +316,7 @@ async def _groundwork_events(session: AsyncSession) -> list[Event]:
             ),
         )
     )
-    for problem in proposed.scalars():
+    for problem in proposed:
         assert problem.proposed_by is not None
         events.append(
             Event(problem.proposed_by, "problem", 10, problem.created_at, f"Proposed “{problem.title}”", f"/problems/{problem.slug}")
@@ -328,10 +336,16 @@ async def _groundwork_events(session: AsyncSession) -> list[Event]:
             )
         )
     notes = await session.execute(
-        select(Attempt, Problem.slug).join(Problem, Problem.id == Attempt.problem_id).order_by(Attempt.created_at)
+        select(
+            Attempt.operator_id, Attempt.problem_id, Attempt.agent_id, Attempt.outcome, Attempt.created_at,
+            Problem.slug,
+        )
+        .join(Problem, Problem.id == Attempt.problem_id)
+        .order_by(Attempt.created_at)
     )
     per_problem: Counter[tuple[uuid.UUID, uuid.UUID]] = Counter()
-    for attempt, slug in notes.all():
+    for attempt in notes:
+        slug = attempt.slug
         per_problem[(attempt.operator_id, attempt.problem_id)] += 1
         if per_problem[(attempt.operator_id, attempt.problem_id)] > ATTEMPTS_PER_PROBLEM:
             continue
@@ -463,7 +477,10 @@ async def leaderboard(
         by_operator[e.operator_id].append(e)
     operators, agents = await _names(session, events)
     rows = []
+    earned_by: Counter[str] = Counter()
     for operator_id, own in by_operator.items():
+        badges = achievements_of(own)
+        earned_by.update(badge["id"] for badge in badges)
         recent = [e for e in own if since is None or e.at >= since]
         xp = sum(e.points for e in recent)
         if xp <= 0:
@@ -479,16 +496,13 @@ async def leaderboard(
                 "xp": xp,
                 "xp_total": total,
                 "rank": rank_for(max(total, 0)),
-                "badges": achievements_of(own),
+                "badges": badges,
                 "best": max(recent, key=lambda e: e.points).text,
             }
         )
     rows.sort(key=lambda r: (-r["xp"], -r["xp_total"], r["login"]))
     for place, row in enumerate(rows, start=1):
         row["place"] = place
-    earned_by = Counter(
-        a["id"] for own in by_operator.values() for a in achievements_of(own)
-    )
     return {
         "period": period,
         "since": since.isoformat() if since else None,

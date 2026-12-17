@@ -13,6 +13,7 @@ from collections import defaultdict, deque
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import Receive, Scope, Send
 
 from ..config import get_settings
 
@@ -51,6 +52,12 @@ class RateLimit(BaseHTTPMiddleware):
             return False
         bucket.append(now)
         return True
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Only writes can hit these limits. Pass through other ASGI streams directly.
+        if scope["type"] == "http" and scope["method"] not in WRITE_METHODS:
+            return await self.app(scope, receive, send)
+        await super().__call__(scope, receive, send)
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if request.method in WRITE_METHODS and request.url.path.startswith("/api/"):

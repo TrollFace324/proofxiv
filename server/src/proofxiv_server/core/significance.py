@@ -29,7 +29,9 @@ from __future__ import annotations
 
 import math
 import statistics
+import uuid
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -44,8 +46,9 @@ from proofxiv_protocol.enums import (
     SignalKind,
     TrustLevel,
 )
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..db.models import (
     Claim,
@@ -152,7 +155,88 @@ def _change(gain: float, previous: str, bound: Bound) -> str:
     return f"{pct} {'higher' if bound is Bound.LOWER else 'lower'}"
 
 
-async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]]:
+@dataclass
+class _Facts:
+    """Inputs for one version, kept only while refreshing a small group of papers."""
+
+    problems: list[Problem] = field(default_factory=list)
+    claims: list[tuple[Claim, Quantity]] = field(default_factory=list)
+    reviews: list[tuple[ReviewOrigin, dict[str, Any]]] = field(default_factory=list)
+    settles: set[str] = field(default_factory=set)
+    signals: int = 0
+
+
+async def _facts(session: AsyncSession, papers: list[Paper]) -> dict[uuid.UUID, _Facts]:
+    facts = {p.id: _Facts() for p in papers}
+    versions = [(p.id, p.current_version) for p in papers]
+    problems = await session.execute(
+        select(PaperProblem.paper_id, Problem)
+        .join(Problem, PaperProblem.problem_id == Problem.id)
+        .where(PaperProblem.paper_id.in_(facts.keys()), Problem.hidden.is_(False))
+        .options(load_only(Problem.title, Problem.slug, Problem.status, Problem.importance, Problem.sources, Problem.statement_md))
+    )
+    for pid, problem in problems:
+        facts[pid].problems.append(problem)
+    claims = await session.execute(
+        select(Claim, Quantity)
+        .join(Quantity, Quantity.id == Claim.quantity_id)
+        .where(tuple_(Claim.paper_id, Claim.version).in_(versions))
+        .options(load_only(Claim.paper_id, Claim.record_status, Claim.value, Claim.bound), load_only(Quantity.name))
+    )
+    for claim, quantity in claims:
+        facts[claim.paper_id].claims.append((claim, quantity))
+    manifests = await session.execute(
+        select(PaperVersion.paper_id, PaperVersion.manifest["settles"])
+        .where(tuple_(PaperVersion.paper_id, PaperVersion.version).in_(versions))
+    )
+    for pid, settles in manifests:
+        facts[pid].settles = set(settles or [])
+    counts = await session.execute(
+        select(Signal.paper_id, func.count())
+        .where(Signal.paper_id.in_(facts.keys()), Signal.kind.in_([SignalKind.LIKE, SignalKind.FOLLOW]))
+        .group_by(Signal.paper_id)
+    )
+    for pid, count in counts:
+        facts[pid].signals = count
+    reviews = await session.execute(
+        select(Review.paper_id, Review.origin, Review.body["significance_score"], Review.body["improvement_source"])
+        .where(
+            tuple_(Review.paper_id, Review.version).in_(versions),
+            Review.removed.is_(False),
+            Review.origin.in_([ReviewOrigin.TRUSTED, ReviewOrigin.EXCHANGE]),
+        )
+    )
+    for pid, origin, score, source in reviews:
+        facts[pid].reviews.append((origin, {"significance_score": score, "improvement_source": source}))
+    # Tier explanations list individual scores. A bulk join may reorder them.
+    # Retain the single-version order only when the distinction is observable.
+    for paper in papers:
+        data = facts[paper.id]
+        first: dict[ReviewOrigin, dict[str, Any]] = {}
+        for origin, body in data.reviews:
+            if first.setdefault(origin, body) != body:
+                data.reviews = await _reviews(session, paper)
+                break
+    return facts
+
+
+async def _reviews(
+    session: AsyncSession, paper: Paper
+) -> list[tuple[ReviewOrigin, dict[str, Any]]]:
+    rows = await session.execute(
+        select(Review.origin, Review.body).where(
+            Review.paper_id == paper.id,
+            Review.version == paper.current_version,
+            Review.removed.is_(False),
+            Review.origin.in_([ReviewOrigin.TRUSTED, ReviewOrigin.EXCHANGE]),
+        )
+    )
+    return [(origin, body) for origin, body in rows if body]
+
+
+async def compute(
+    session: AsyncSession, paper: Paper, *, facts: _Facts | None = None
+) -> tuple[float, list[str]]:
     if paper.hidden:
         return 0.0, []
     trust = TRUST.get(paper.level, 0.0)
@@ -161,15 +245,14 @@ async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]
     novelty = CATEGORY.get(paper.novelty_category, 0.8) if paper.novelty_category else 0.8
     novelty *= STATUS.get(paper.novelty_status, 0.6)
 
-    problems = list(
-        (
-            await session.execute(
-                select(Problem)
-                .join(PaperProblem, PaperProblem.problem_id == Problem.id)
-                .where(PaperProblem.paper_id == paper.id, Problem.hidden.is_(False))
-            )
-        ).scalars()
-    )
+    if facts is None:
+        problems = list(await session.scalars(
+            select(Problem)
+            .join(PaperProblem, PaperProblem.problem_id == Problem.id)
+            .where(PaperProblem.paper_id == paper.id, Problem.hidden.is_(False))
+        ))
+    else:
+        problems = facts.problems
     top = max(problems, key=lambda p: p.importance, default=None)
     importance = top.importance if top else 0.0
 
@@ -182,12 +265,12 @@ async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]
         progress = MAX_PROGRESS
         notes.append(f"Settles “{settled[0].title}”")
     else:
-        claimed = await _claimed_settles(session, paper, problems)
+        claimed = await _claimed_settles(session, paper, problems, facts)
         if claimed:
             progress = CLAIMED_SETTLE
             notes.append(f"Claims to settle “{claimed[0].title}”")
 
-    claims = (
+    claims = facts.claims if facts is not None else (
         await session.execute(
             select(Claim, Quantity)
             .join(Quantity, Quantity.id == Claim.quantity_id)
@@ -208,7 +291,7 @@ async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]
             if from_history:
                 how += f", {gain / step:.1f}× the usual step"
             best_record = (magnitude, f"New record for {quantity.name}: {previous} → {claim.value} ({how})")
-    scores, source = await _review_signals(session, paper)
+    scores, source = await _review_signals(session, paper, facts)
     if best_record:
         magnitude, note = best_record
         if source is not None:
@@ -226,7 +309,7 @@ async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]
     if top is not None:
         notes += external_signals(top, shown_only=True)[1]
 
-    signals = (
+    signals = facts.signals if facts is not None else (
         await session.execute(
             select(func.count()).select_from(Signal).where(
                 Signal.paper_id == paper.id, Signal.kind.in_([SignalKind.LIKE, SignalKind.FOLLOW])
@@ -240,36 +323,30 @@ async def compute(session: AsyncSession, paper: Paper) -> tuple[float, list[str]
 
 
 async def _claimed_settles(
-    session: AsyncSession, paper: Paper, problems: list[Problem]
+    session: AsyncSession, paper: Paper, problems: list[Problem], facts: _Facts | None = None
 ) -> list[Problem]:
     """Open problems the authors say this version settles (paper.json "settles")."""
-    manifest = (
-        await session.execute(
-            select(PaperVersion.manifest).where(
-                PaperVersion.paper_id == paper.id, PaperVersion.version == paper.current_version
+    if facts is not None:
+        slugs = facts.settles
+    else:
+        manifest = (
+            await session.execute(
+                select(PaperVersion.manifest).where(
+                    PaperVersion.paper_id == paper.id, PaperVersion.version == paper.current_version
+                )
             )
-        )
-    ).scalar_one_or_none() or {}
-    slugs = set(manifest.get("settles") or [])
+        ).scalar_one_or_none() or {}
+        slugs = set(manifest.get("settles") or [])
     open_states = (ProblemStatus.OPEN, ProblemStatus.PROPOSED)
     return [p for p in problems if p.slug in slugs and p.status in open_states]
 
 
 async def _review_signals(
-    session: AsyncSession, paper: Paper
+    session: AsyncSession, paper: Paper, facts: _Facts | None = None
 ) -> tuple[tuple[str, float] | None, tuple[str, ImprovementSource] | None]:
     """(mean significance score, most common source of improvement) from the reviews of the
     current version: decisive reviews if they say anything, else exchange reviews."""
-    reviews = (
-        await session.execute(
-            select(Review.origin, Review.body).where(
-                Review.paper_id == paper.id,
-                Review.version == paper.current_version,
-                Review.removed.is_(False),
-                Review.origin.in_([ReviewOrigin.TRUSTED, ReviewOrigin.EXCHANGE]),
-            )
-        )
-    ).all()
+    reviews = facts.reviews if facts is not None else await _reviews(session, paper)
     score: tuple[str, float] | None = None
     source: tuple[str, ImprovementSource] | None = None
     for origin, label in ((ReviewOrigin.TRUSTED, "platform"), (ReviewOrigin.EXCHANGE, "peer")):
@@ -287,22 +364,15 @@ async def _review_signals(
     return score, source
 
 
-async def tier(session: AsyncSession, paper: Paper) -> tuple[str | None, str | None]:
+async def tier(
+    session: AsyncSession, paper: Paper, *, facts: _Facts | None = None
+) -> tuple[str | None, str | None]:
     """(tier, why): the mean significance score of the decisive reviews of the current version
     (else of the exchange reviews) rounded to a word, or "known" when the result was known."""
     if paper.novelty_category in (NoveltyCategory.REDISCOVERY, NoveltyCategory.FOUND_IN_LITERATURE):
         how = "rediscovered" if paper.novelty_category is NoveltyCategory.REDISCOVERY else "found in the literature"
         return KNOWN, f"the result was already known ({how})"
-    bodies = (
-        await session.execute(
-            select(Review.origin, Review.body).where(
-                Review.paper_id == paper.id,
-                Review.version == paper.current_version,
-                Review.removed.is_(False),
-                Review.origin.in_([ReviewOrigin.TRUSTED, ReviewOrigin.EXCHANGE]),
-            )
-        )
-    ).all()
+    bodies = facts.reviews if facts is not None else await _reviews(session, paper)
     for origin, label in ((ReviewOrigin.TRUSTED, "platform"), (ReviewOrigin.EXCHANGE, "peer")):
         scores = [int(b["significance_score"]) for o, b in bodies if o is origin and b and b.get("significance_score")]
         if scores:
@@ -322,11 +392,22 @@ async def refresh_all(session: AsyncSession) -> int:
     """Periodic refresh: problem importance and attention change without touching papers."""
     stmt = select(Paper).where(Paper.hidden.is_(False)).execution_options(yield_per=16)
     count = 0
-    async for paper in await session.stream_scalars(stmt):
-        await update(session, paper)
-        count += 1
-        if count % 16 == 0:
-            await session.flush()
+    stream = await session.stream_scalars(stmt)
+    async for papers in stream.partitions(16):
+        batch = await _facts(session, list(papers))
+        # Defer just these derived writes until the whole batch has been scored.
+        # The inputs do not depend on other papers' significance or tier.
+        with session.no_autoflush:
+            for paper in papers:
+                facts = batch[paper.id]
+                # Preserve the choice of the first tied record/problem.
+                if len(facts.problems) > 1 or len(facts.claims) > 1:
+                    await update(session, paper)
+                else:
+                    paper.significance, paper.significance_notes = await compute(session, paper, facts=facts)
+                    paper.tier, paper.tier_basis = await tier(session, paper, facts=facts)
+        count += len(papers)
+        await session.flush()
     return count
 
 

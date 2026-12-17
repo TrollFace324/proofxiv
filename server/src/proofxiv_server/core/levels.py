@@ -28,8 +28,9 @@ from proofxiv_protocol.enums import (
 )
 from proofxiv_protocol.leanscan import is_native_decide_axiom
 from proofxiv_protocol.trusted import REVIEW_TASKS
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..config import get_settings
 from ..db.models import (
@@ -426,14 +427,13 @@ async def refresh_resolutions(session: AsyncSession, paper: Paper) -> None:
             audit.record(session, None, "problem.reopened", "problem", problem.id, paper=str(paper.id))
 
 
-async def _settled_by(session: AsyncSession, problem: Problem) -> uuid.UUID | None:
-    rows = await session.execute(
+def _settlement_query() -> Select:
+    return (
         select(Paper.id, DecisiveTask.result)
         .join(PaperProblem, PaperProblem.paper_id == Paper.id)
         .join(DecisiveTask, DecisiveTask.paper_id == Paper.id)
         .join(Review, Review.decisive_task_id == DecisiveTask.id)
         .where(
-            PaperProblem.problem_id == problem.id,
             Paper.level == TrustLevel.C3,
             Paper.hidden.is_(False),
             DecisiveTask.version == Paper.current_version,
@@ -442,7 +442,46 @@ async def _settled_by(session: AsyncSession, problem: Problem) -> uuid.UUID | No
             Review.removed.is_(False),
         )
     )
+
+
+async def _settled_by(session: AsyncSession, problem: Problem) -> uuid.UUID | None:
+    rows = await session.execute(_settlement_query().where(PaperProblem.problem_id == problem.id))
     for paper_id, result in rows.all():
         if result and problem.slug in result.get("resolves_problem_slugs", []):
             return paper_id
     return None
+
+
+async def settled_papers(session: AsyncSession, problems: list[Problem]) -> dict[uuid.UUID, Paper]:
+    """Resolve the same C3 decisions as _settled_by, in bounded batches for public lists."""
+    papers: dict[uuid.UUID, Paper] = {}
+    for start in range(0, len(problems), 256):
+        group = {p.id: p for p in problems[start : start + 256]}
+        matches: dict[uuid.UUID, uuid.UUID] = {}
+        ambiguous: set[uuid.UUID] = set()
+        decisions = await session.execute(
+            _settlement_query()
+            .with_only_columns(Paper.id, DecisiveTask.result["resolves_problem_slugs"], PaperProblem.problem_id)
+            .where(PaperProblem.problem_id.in_(group.keys()))
+        )
+        for paper_id, slugs, problem_id in decisions:
+            if not slugs or group[problem_id].slug not in slugs:
+                continue
+            if matches.setdefault(problem_id, paper_id) != paper_id:
+                ambiguous.add(problem_id)
+        # A join can change row order. Preserve the single-problem choice in case of ties.
+        for problem_id in ambiguous:
+            selected = await _settled_by(session, group[problem_id])
+            if selected is None:
+                del matches[problem_id]
+            else:
+                matches[problem_id] = selected
+        if matches:
+            rows = await session.scalars(
+                select(Paper)
+                .where(Paper.id.in_(set(matches.values())))
+                .options(load_only(Paper.title, Paper.submitter_id, Paper.submitter_agent_id, Paper.verified_at, Paper.updated_at))
+            )
+            by_id = {p.id: p for p in rows}
+            papers.update({k: by_id[v] for k, v in matches.items() if v in by_id})
+    return papers

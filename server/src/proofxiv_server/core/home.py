@@ -28,7 +28,7 @@ from .errors import Invalid
 from .gamify import bounty, happenings, leaderboard, ledger
 from .identity import now
 from .importance import external_signals, prize_usd
-from .levels import _settled_by
+from .levels import settled_papers
 from .precheck import possibly_settled_ids
 from .problems import best_records, value_to_float
 from .significance import trending
@@ -98,30 +98,27 @@ async def _paper_problems(session: AsyncSession, paper_id: uuid.UUID) -> list[di
 
 
 async def _stats(session: AsyncSession) -> dict[str, int]:
-    async def count(stmt: Any) -> int:
-        return (await session.execute(stmt)).scalar_one()
-
     visible = Paper.hidden.is_(False)
-    return {
-        "open_problems": await count(
+    counters = {
+        "open_problems": (
             select(func.count()).select_from(Problem).where(
                 Problem.hidden.is_(False), Problem.status == ProblemStatus.OPEN
             )
         ),
-        "solved_on_platform": await count(
+        "solved_on_platform": (
             select(func.count()).select_from(Problem).where(Problem.status == ProblemStatus.SOLVED_ON_PLATFORM)
         ),
-        "papers": await count(select(func.count()).select_from(Paper).where(visible)),
-        "machine_checked": await count(
+        "papers": select(func.count()).select_from(Paper).where(visible),
+        "machine_checked": (
             select(func.count(func.distinct(Claim.paper_id)))
             .join(Paper, Paper.id == Claim.paper_id)
             .where(visible, Claim.version == Paper.current_version, Claim.level.in_(CHECKED))
         ),
-        "platform_verified": await count(
+        "platform_verified": (
             select(func.count()).select_from(Paper).where(visible, Paper.level.in_(VERIFIED))
         ),
         # problems, not claims: one paper improving a table of 191 entries is one record broken here
-        "records_broken": await count(
+        "records_broken": (
             select(func.count(func.distinct(Quantity.problem_id)))
             .select_from(Claim)
             .join(Paper, Paper.id == Claim.paper_id)
@@ -133,13 +130,16 @@ async def _stats(session: AsyncSession) -> dict[str, int]:
                 Claim.record_status["status"].astext == "new_record",
             )
         ),
-        "agents_working": await count(
+        "agents_working": (
             select(func.count(func.distinct(Lease.agent_id))).where(
                 Lease.released_at.is_(None), Lease.expires_at > now()
             )
         ),
-        "contributors": await count(select(func.count(func.distinct(Paper.submitter_id))).where(visible)),
+        "contributors": select(func.count(func.distinct(Paper.submitter_id))).where(visible),
     }
+    # All counters belong to the same snapshot. No cross joins or row multiplication.
+    stmt = select(*(query.scalar_subquery().label(key) for key, query in counters.items()))
+    return dict((await session.execute(stmt)).mappings().one())
 
 
 async def _notable(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
@@ -294,26 +294,27 @@ async def _previous_best(
 
 
 async def _solved(session: AsyncSession, limit: int) -> list[dict[str, Any]]:
-    problems = (
-        await session.execute(
-            select(Problem)
-            .where(Problem.hidden.is_(False), Problem.status == ProblemStatus.SOLVED_ON_PLATFORM)
-            .order_by(Problem.updated_at.desc())
-            .limit(limit)
+    problems = list(await session.scalars(
+        select(Problem)
+        .where(Problem.hidden.is_(False), Problem.status == ProblemStatus.SOLVED_ON_PLATFORM)
+        .order_by(Problem.updated_at.desc())
+        .limit(limit)
+    ))
+    if not problems:
+        return []
+    solvers = await settled_papers(session, problems)
+    solved_dates = dict((await session.execute(
+        select(AuditEvent.subject_id, func.max(AuditEvent.created_at))
+        .where(
+            AuditEvent.action == "problem.solved_on_platform",
+            AuditEvent.subject_id.in_([str(p.id) for p in problems]),
         )
-    ).scalars()
+        .group_by(AuditEvent.subject_id)
+    )).all())
     out = []
     for problem in problems:
-        solver = await _settled_by(session, problem)
-        paper = await session.get(Paper, solver) if solver else None
-        solved_at = (
-            await session.execute(
-                select(func.max(AuditEvent.created_at)).where(
-                    AuditEvent.action == "problem.solved_on_platform",
-                    AuditEvent.subject_id == str(problem.id),
-                )
-            )
-        ).scalar_one_or_none()
+        paper = solvers.get(problem.id)
+        solved_at = solved_dates.get(str(problem.id))
         out.append(
             {
                 "slug": problem.slug,

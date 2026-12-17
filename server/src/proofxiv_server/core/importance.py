@@ -19,6 +19,7 @@ from proofxiv_protocol.enums import (
 )
 from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..db.models import (
     Attempt,
@@ -96,7 +97,11 @@ async def recompute_importance(session: AsyncSession) -> int:
     leases = await _counts(session, select(Lease.problem_id, func.count()).group_by(Lease.problem_id))
     with_quantities = set((await session.execute(select(Quantity.problem_id).distinct())).scalars())
     updated = 0
-    rows = await session.stream_scalars(select(Problem).execution_options(yield_per=32))
+    rows = await session.stream_scalars(
+        select(Problem)
+        .options(load_only(Problem.title, Problem.sources, Problem.statement_md, Problem.lean_statement, Problem.importance))
+        .execution_options(yield_per=32)
+    )
     async for problem in rows:
         score = (
             external_signals(problem)[0]
