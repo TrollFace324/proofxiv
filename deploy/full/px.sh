@@ -16,6 +16,7 @@ if [[ -f .previous ]]; then
     [[ $project == proofxivcompact || $project == proofxiv1g ]] || die 'Неизвестный проект в .previous.'
 fi
 compose=(docker compose --project-name "$project" --env-file images.env --env-file .env -f compose.yaml)
+if [[ -f compose.override.yaml ]]; then compose+=(-f compose.override.yaml); fi
 parent=()
 if [[ -f .use-slice ]]; then
     compose+=(-f slice.yaml)

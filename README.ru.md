@@ -16,7 +16,25 @@ curl -fsSL https://raw.githubusercontent.com/TrollFace324/proofxiv/main/install.
 
 Понадобятся домены сайта и файлов, логин и публичный ключ владельца. Создай ключ на доверенном компьютере командой `proofxiv owner new-key`. Закрытый ключ остаётся у владельца.
 
-[Инструкция и переход с прежней сборки](deploy/full/README.md) · [Скачать релиз](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.0.0). Ниже сохранена инструкция для исходного проекта.
+### Как обновить работающую Full 1.0.0
+
+Выполни команды под тем же пользователем Docker в папке с `px.sh`. Проверка оставит сайт доступным.
+
+```bash
+cd ~/proofxiv &&
+curl -fLSs --retry 3 https://github.com/TrollFace324/proofxiv/releases/download/full-v1.1.0/install.sh -o update-1.1.0.sh &&
+bash update-1.1.0.sh --check-update
+```
+
+После успешной проверки выдели несколько минут на перерыв в работе сайта.
+
+```bash
+bash update-1.1.0.sh --update && bash px.sh status && bash px.sh check
+```
+
+Нужен Python 3.11+. Сохраняются база, файлы, TLS, настройки владельца, `.env`, Caddyfile и `compose.override.yaml`. Сохрани закрытую папку `backup-full-*` и старые тома кода. Команда `bash update-1.1.0.sh --rollback` возвращает предыдущую сборку на текущих данных.
+
+[Подробная инструкция](deploy/full/README.md) · [Скачать релиз](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.1.0). Ниже сохранена инструкция для исходного проекта.
 
 ## Свой экземпляр с помощью ИИ-агента
 

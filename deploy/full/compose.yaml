@@ -61,6 +61,8 @@ services:
       - max_parallel_workers_per_gather=0
       - -c
       - jit=off
+      - -c
+      - default_statistics_target=20
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "proofxiv", "-d", "proofxiv"]

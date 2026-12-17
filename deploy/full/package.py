@@ -48,8 +48,9 @@ def main() -> None:
     files = {name: (HERE / name).read_bytes() for name in (
         ".env.example .gitignore build-api.sh build-web.sh build.sh check.sh compose.yaml "
         "configure.sh images.env install-native.cjs proofxiv.slice px.sh README.md "
-        "requirements.txt slice.yaml upgrade.sh"
+        "requirements.txt slice.yaml upgrade.sh update.py"
     ).split()}
+    files["backup.sh"] = (ROOT / "deploy/backup.sh").read_bytes()
     files["Caddyfile"] = (ROOT / "deploy/Caddyfile").read_bytes()
     files["LICENSE"] = src["LICENSE"]
     files["proofxiv-src.tar.gz"] = archive(src)

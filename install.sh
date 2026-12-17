@@ -83,19 +83,41 @@ unpack_release() (
     fi
 )
 
+update_full() (
+    local work
+    [[ -s .env && -s .built && -s px.sh && -s compose.yaml ]] || {
+        echo 'Перейди в каталог установленной сборки ProofXiv Full.' >&2
+        exit 1
+    }
+    command -v python3 >/dev/null || { echo 'Для обновления нужен Python 3.11+.' >&2; exit 1; }
+    base=$(pwd -P)
+    work=$(mktemp -d -- "$base/.proofxiv-update.XXXXXXXX")
+    trap 'rm -rf -- "$work"' EXIT
+    target="$work/release"
+    unpack_release
+    python3 -I "$target/update.py" "$mode"
+)
+
 install_proofxiv() {
-    local version=full-v1.0.0
-    local expected=301e25c98fd07cb3cc3eb25c6d08394a12a5508ad7de21050ba0c6d09b68c361
+    local version=full-v1.1.0
+    local expected=5a7ed548ad555f775313f55547bcfe3495eea9a4bffc61a6469f21f110f9083f
     local base target
     local mode=${1:---install}
     local prior='' binary name
     umask 077
     case "$mode" in
         --install|--extract-only) [[ $# -le 1 ]] || return 2 ;;
+        --check-update|--update)
+            [[ $# -eq 1 ]] || return 2
+            update_full
+            return ;;
+        --rollback)
+            [[ $# -eq 1 && -f .px-update/update.py ]] || { echo 'Нет сохранённого обновления Full.' >&2; return 2; }
+            exec python3 -I .px-update/update.py --rollback ;;
         --upgrade)
             [[ $# -eq 2 && -d $2 ]] || { echo 'Укажи папку предыдущей установки.' >&2; return 2; }
             prior=$(cd -- "$2" && pwd -P) ;;
-        *) echo "Usage: bash install.sh [--extract-only | --upgrade OLD_DIRECTORY]" >&2; return 2 ;;
+        *) echo "Usage: bash install.sh [--extract-only | --upgrade OLD_DIRECTORY | --check-update | --update | --rollback]" >&2; return 2 ;;
     esac
     if [[ $mode == --install ]]; then
         base=$(pwd -P)

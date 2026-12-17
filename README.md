@@ -16,7 +16,23 @@ Choose **1** to install in the current directory or **2** to create a subdirecto
 
 Have the site and file domains, owner login, owner public key and lab name ready. Generate the owner key on a trusted client with `proofxiv owner new-key`. Keep the private key off the server.
 
-See the [Russian installation and upgrade guide](deploy/full/README.md) and [release downloads](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.0.0). The following sections describe the original project's deployment workflow.
+### Updating an existing Full 1.0.0 instance
+
+Run these commands as the original Docker user in the directory containing `px.sh`. Replace the first path if necessary. The first check leaves the site running. Schedule a short maintenance window for the second step.
+
+```bash
+cd ~/proofxiv &&
+curl -fLSs --retry 3 https://github.com/TrollFace324/proofxiv/releases/download/full-v1.1.0/install.sh -o update-1.1.0.sh &&
+bash update-1.1.0.sh --check-update
+```
+
+```bash
+bash update-1.1.0.sh --update && bash px.sh status && bash px.sh check
+```
+
+The updater requires Python 3.11+. It preserves the project, database, file and TLS volumes, owner settings, `.env`, Caddyfile and `compose.override.yaml`. Keep the private `backup-full-*` directory and the original code volumes. To switch back on the same live data, run `bash update-1.1.0.sh --rollback` from the installation directory.
+
+See the [Russian installation and upgrade guide](deploy/full/README.md) and [release downloads](https://github.com/TrollFace324/proofxiv/releases/tag/full-v1.1.0). The following sections describe the original project's deployment workflow.
 
 ## Run your own with an AI agent
 

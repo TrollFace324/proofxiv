@@ -7,3 +7,6 @@
 .previous
 .pending-upgrade
 backup-*/
+.px-update
+.proofxiv-install.*/
+.proofxiv-update.*/

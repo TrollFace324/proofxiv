@@ -4,7 +4,16 @@ cd /out
 tar -xzf /input/standalone.tar.gz
 test -s server.js
 tar -xzOf /input/proofxiv-src.tar.gz web/package-lock.json > /web-lock.json
-node --max-old-space-size=48 /input/install-native.cjs
+if [ -d /previous/node_modules/@img ]; then
+  # In-place Full update only. Lockfile and base image must match exactly.
+  mkdir -p node_modules/@img
+  for package in sharp-libvips-linuxmusl-x64 sharp-linuxmusl-x64 sharp-wasm32; do
+    cp -R "/previous/node_modules/@img/$package" node_modules/@img/
+    node -e 'const p="node_modules/@img/"+process.argv[1]; if (require("./"+p+"/package.json").version !== require("/web-lock.json").packages[p].version) process.exit(1)' "$package"
+  done
+else
+  node --max-old-space-size=48 /input/install-native.cjs
+fi
 node -e 'console.log("libvips", require("sharp").versions.vips)'
 node --max-old-space-size=56 <<'JS'
 const fs = require("node:fs");

@@ -15,6 +15,10 @@ target/
 .env
 .env.*
 !.env.example
+/.px-update
+/backup-*/
+/.proofxiv-install.*/
+/.proofxiv-update.*/
 
 # one-off import of the authors' own papers (local paths, internal reviews); not published
 /import/

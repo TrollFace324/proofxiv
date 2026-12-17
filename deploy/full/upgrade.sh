@@ -81,6 +81,7 @@ upgrade() {
     echo "$PX_SITE $PX_FILES" > .built
     echo "При ошибке запуска верни старую сборку командой bash \"$old/px.sh\" up."
     compose=(docker compose --project-name "$prev" --env-file images.env --env-file .env -f compose.yaml)
+    if [[ -f compose.override.yaml ]]; then compose+=(-f compose.override.yaml); fi
     if [[ -f .use-slice ]]; then compose+=(-f slice.yaml); fi
     read_config
     start_services
